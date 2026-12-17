@@ -11,7 +11,6 @@
 
   function create({ call, refresh, log, onConnect }) {
     const modal = $("checkout");
-    document.body.appendChild(modal);
     const methods = $("checkout-methods");
     const payButton = $("checkout-pay");
     let plan = null;

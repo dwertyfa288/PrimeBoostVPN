@@ -5,6 +5,7 @@
 
   let pollTimer = null;
   let inFlight = false;
+  let refreshRequested = false;
   let page = "dash";
   let lastState = null;
   let billingRequested = false;
@@ -57,7 +58,7 @@
     $("account-email").textContent = state.email || "";
     $("account-avatar").textContent = (state.email || "?").charAt(0);
     const trialPending = state.subscription === "unknown" || (state.subscription === "none" && !(state.trial && state.trial.checked));
-    coverageModal.render(signedIn, trialModal.render(state) || trialPending);
+    coverageModal.render(signedIn, trialModal.render(state) || trialPending, state.settings?.coverage_acknowledged === true);
     $("open-settings").classList.toggle("is-current", page === "settings");
     $("open-plans").classList.toggle("is-current", page === "plans");
     $("open-home").classList.toggle("is-current", page === "dash");
@@ -88,12 +89,19 @@
   }
 
   async function refresh() {
-    if (inFlight) return;
+    if (inFlight) {
+      refreshRequested = true;
+      return;
+    }
     inFlight = true;
     try {
       render(await call("state"));
     } finally {
       inFlight = false;
+      if (refreshRequested) {
+        refreshRequested = false;
+        setTimeout(refresh, 0);
+      }
     }
   }
 
@@ -134,7 +142,7 @@
     });
 
     $("open-settings").addEventListener("click", () => goTo("settings"));
-    coverageModal = window.PrimeCoverageModal.create({ onSettings: () => goTo("settings") });
+    coverageModal = window.PrimeCoverageModal.create({ call, onSettings: () => goTo("settings") });
     trialModal = window.PrimeTrialModal.create({ call, refresh });
     $("close-settings").addEventListener("click", () => goTo("dash"));
     $("open-plans").addEventListener("click", () => goTo("plans"));

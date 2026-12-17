@@ -13,7 +13,8 @@ use crate::system_proxy;
 use crate::vless::{self, VlessConfig};
 use crate::xray::{self, BridgeLaunch};
 
-const KEY_ATTEMPTS_PER_LOCATION: usize = 3;
+const KEY_ATTEMPTS_PER_LOCATION: usize = 2;
+const KEY_ATTEMPTS_PER_CONNECTION: usize = 6;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(3);
 const WATCHDOG_CONFIRM_INTERVAL: Duration = Duration::from_millis(500);
 const WATCHDOG_CONFIRM_PROBES: usize = 2;
@@ -85,6 +86,9 @@ fn set_stage(app: &SharedApp, stage: &str) {
 }
 
 async fn run_connect(app: &SharedApp, flow: u64, mut excluded: Vec<String>) -> Result<(), Failure> {
+    if app.key_retry_after.lock().is_some_and(|deadline| deadline > Instant::now()) {
+        return Err(Failure::Fatal(ApiError::KeyRateLimited.to_string()));
+    }
     let token = app.state.lock().token.clone().ok_or(Failure::Cancelled)?;
 
     match api::has_subscription(&token).await {
@@ -103,7 +107,8 @@ async fn run_connect(app: &SharedApp, flow: u64, mut excluded: Vec<String>) -> R
     is_current(app, flow)?;
 
     let mut last_error = String::from("Не удалось подключиться ни к одному серверу");
-    for candidate in candidates {
+    let mut attempts = 0;
+    'locations: for candidate in candidates {
         {
             let mut state = app.state.lock();
             state.stage = format!("Подключение · {}", candidate.meta.name);
@@ -116,7 +121,11 @@ async fn run_connect(app: &SharedApp, flow: u64, mut excluded: Vec<String>) -> R
             });
         }
         for _ in 0..KEY_ATTEMPTS_PER_LOCATION {
+            if attempts >= KEY_ATTEMPTS_PER_CONNECTION {
+                break 'locations;
+            }
             is_current(app, flow)?;
+            attempts += 1;
             let issued = match api::fetch_key(&token, &candidate.id, &excluded).await {
                 Ok(issued) => issued,
                 Err(ApiError::Unauthorized) => {
@@ -124,6 +133,10 @@ async fn run_connect(app: &SharedApp, flow: u64, mut excluded: Vec<String>) -> R
                     return Err(Failure::Fatal("Сессия истекла, войдите снова".into()));
                 }
                 Err(ApiError::NoSubscription) => return Err(no_subscription(app)),
+                Err(ApiError::KeyRateLimited) => {
+                    *app.key_retry_after.lock() = Some(Instant::now() + Duration::from_secs(60));
+                    return Err(Failure::Fatal(ApiError::KeyRateLimited.to_string()));
+                }
                 Err(error) => {
                     last_error = error.to_string();
                     break;
@@ -224,16 +237,16 @@ async fn start_on(app: &SharedApp, flow: u64, server: &VlessConfig) -> Result<()
         ..options
     };
     let config = singbox_config::build(server, &options).to_string();
-    if capture.needs_tun() && !crate::privileges::process_elevated() {
-        set_stage(app, "Запрос прав администратора");
-    }
-
     let start_app = app.clone();
     let needs_tun = capture.needs_tun();
-    tokio::task::spawn_blocking(move || start_app.core.start(&config, needs_tun, bridge.as_ref()))
+    tokio::task::spawn_blocking(move || {
+        crate::runner::ensure_session_guardian()?;
+        is_current(&start_app, flow).map_err(|_| "Подключение отменено".to_owned())?;
+        start_app.core.start(&config, needs_tun, bridge.as_ref())
+    })
         .await
-        .map_err(|error| Failure::Message(error.to_string()))?
-        .map_err(Failure::Message)?;
+        .map_err(|error| Failure::Fatal(error.to_string()))?
+        .map_err(Failure::Fatal)?;
 
     if let Err(failure) = probe_until_ready(app, flow, options.proxy_port).await {
         stop_core(app).await;
@@ -247,7 +260,7 @@ async fn start_on(app: &SharedApp, flow: u64, server: &VlessConfig) -> Result<()
     if use_system_proxy {
         if let Err(message) = system_proxy::enable(options.proxy_port) {
             stop_core(app).await;
-            return Err(Failure::Message(message));
+            return Err(Failure::Fatal(message));
         }
     } else {
         system_proxy::disable();
@@ -452,20 +465,28 @@ fn reset_disconnected(app: &SharedApp, error: &str) {
     state.traffic = Traffic::default();
 }
 
-pub async fn update_settings(app: SharedApp, settings: VpnSettings) {
+pub fn apply_settings(app: &SharedApp, settings: VpnSettings) -> Result<bool, String> {
     let settings = settings.sanitized();
-    let reconnect = {
-        let mut state = app.state.lock();
-        if state.settings == settings {
-            return;
-        }
-        state.settings = settings.clone();
-        matches!(state.vpn, VpnStatus::Connected | VpnStatus::Connecting)
-    };
-    settings::save(&settings);
-    if reconnect {
-        disconnect(app.clone()).await;
-        connect(app).await;
+    let mut state = app.state.lock();
+    if state.settings == settings {
+        return Ok(false);
+    }
+    let reconnect = matches!(state.vpn, VpnStatus::Connected | VpnStatus::Connecting);
+    settings::save(&settings)?;
+    state.settings = settings;
+    drop(state);
+    Ok(reconnect)
+}
+
+pub async fn reconnect(app: SharedApp) {
+    disconnect(app.clone()).await;
+    connect(app).await;
+}
+
+pub async fn update_settings(app: SharedApp, settings: VpnSettings) {
+    let should_reconnect = apply_settings(&app, settings).unwrap_or(false);
+    if should_reconnect {
+        reconnect(app).await;
     }
 }
 

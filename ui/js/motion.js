@@ -46,5 +46,49 @@
     node.classList.add(className);
   }
 
-  window.PrimeMotion = { swapText, tween, resetTween, replay };
+  const disclosures = new WeakMap();
+
+  function disclose(node, open) {
+    const height = node.hidden ? 0 : node.getBoundingClientRect().height;
+    disclosures.get(node)?.cancel();
+    node.hidden = false;
+    node.inert = !open;
+    if (reduced) {
+      node.hidden = !open;
+      return;
+    }
+    const animation = node.animate(
+      [{ height: `${height}px`, overflow: "hidden" }, { height: `${open ? node.getBoundingClientRect().height : 0}px`, overflow: "hidden" }],
+      { duration: 230, easing: "cubic-bezier(.2,.8,.25,1)" },
+    );
+    disclosures.set(node, animation);
+    animation.onfinish = () => {
+      node.hidden = !open;
+      disclosures.delete(node);
+    };
+  }
+
+  function pickerDialog(node) {
+    let closing;
+    return {
+      open() {
+        closing?.cancel();
+        closing = null;
+        node.inert = false;
+        node.hidden = false;
+      },
+      close() {
+        if (node.hidden || closing) return;
+        node.inert = true;
+        if (reduced) { node.hidden = true; return; }
+        closing = node.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: "ease-out" });
+        closing.onfinish = () => {
+          node.hidden = true;
+          closing = null;
+        };
+      },
+    };
+  }
+
+  window.PrimeMotion = { swapText, tween, resetTween, replay, disclose, pickerDialog };
 })();

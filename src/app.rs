@@ -10,6 +10,7 @@ use crate::state::State;
 pub struct App {
     pub state: Mutex<State>,
     pub core: Core,
+    pub key_retry_after: Mutex<Option<std::time::Instant>>,
 }
 
 pub type SharedApp = Arc<App>;

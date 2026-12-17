@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 
 use crate::paths;
 
@@ -17,8 +18,8 @@ pub enum Routing {
 pub enum SplitMode {
     #[default]
     Bypass,
+    #[serde(alias = "routing")]
     Only,
-    Routing,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub struct VpnSettings {
     pub routing: Routing,
     pub ipv6: bool,
     pub tun_mode: bool,
+    pub coverage_acknowledged: bool,
     pub split: SplitSettings,
 }
 
@@ -74,8 +76,16 @@ pub fn load() -> VpnSettings {
         .sanitized()
 }
 
-pub fn save(settings: &VpnSettings) {
-    if let Ok(raw) = serde_json::to_vec_pretty(settings) {
-        let _ = std::fs::write(paths::data_dir().join(SETTINGS_FILE), raw);
-    }
+pub fn save(settings: &VpnSettings) -> Result<(), String> {
+    let raw = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
+    let path = paths::data_dir().join(SETTINGS_FILE);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    file.write_all(&raw)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("{}: {error}", path.display()))
 }

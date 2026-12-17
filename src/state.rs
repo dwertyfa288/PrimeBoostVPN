@@ -114,7 +114,6 @@ pub struct Snapshot {
     pub location: Option<ActiveLocation>,
     pub uptime_secs: u64,
     pub settings: VpnSettings,
-    pub needs_admin: bool,
     pub proxy_port: u16,
     pub traffic: Traffic,
     pub platform: &'static str,
@@ -136,8 +135,6 @@ impl State {
             location: self.location.clone(),
             uptime_secs: self.connected_at.map(|at| at.elapsed().as_secs()).unwrap_or(0),
             settings: self.settings.clone(),
-            needs_admin: crate::split::resolve_capture(&self.settings).needs_tun()
-                && !crate::privileges::process_elevated(),
             proxy_port: self.proxy_port,
             traffic: self.traffic.clone(),
             platform: std::env::consts::OS,

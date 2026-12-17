@@ -8,6 +8,7 @@ pub enum ApiError {
     Unauthorized,
     NoSubscription,
     NoKeys,
+    KeyRateLimited,
     Server(String),
     Network(String),
 }
@@ -18,6 +19,7 @@ impl std::fmt::Display for ApiError {
             Self::Unauthorized => f.write_str("Сессия истекла, войдите снова"),
             Self::NoSubscription => f.write_str("Нет активной подписки"),
             Self::NoKeys => f.write_str("Нет рабочих серверов"),
+            Self::KeyRateLimited => f.write_str("Слишком много запросов ключей. Повторите подключение через минуту."),
             Self::Server(message) => f.write_str(message),
             Self::Network(message) => write!(f, "Нет связи с сервером: {message}"),
         }
@@ -192,6 +194,7 @@ pub async fn fetch_key(token: &str, location: &str, excluded: &[String]) -> Resu
         },
         401 | 403 => Err(ApiError::Unauthorized),
         402 => Err(ApiError::NoSubscription),
+        429 => Err(ApiError::KeyRateLimited),
         503 => Err(ApiError::NoKeys),
         _ => Err(ApiError::Server(format!("Сервер ключей ответил {status}"))),
     }

@@ -425,7 +425,6 @@ mod tests {
             ("tun", VpnSettings { tun_mode: true, ..Default::default() }),
             ("bypass-apps", VpnSettings { split: split(SplitMode::Bypass, &["chrome.exe"], &["vk.com"]), ..Default::default() }),
             ("only-apps", VpnSettings { split: split(SplitMode::Only, &[r"C:\Apps\Discord\app-1.0.9\Discord.exe"], &["youtube.com", "8.8.8.8"]), ..Default::default() }),
-            ("routing-apps", VpnSettings { split: split(SplitMode::Routing, &["telegram"], &[]), ..Default::default() }),
             ("only-sites", VpnSettings { split: split(SplitMode::Only, &[], &["youtube.com"]), ..Default::default() }),
         ]
     }

@@ -1,20 +1,30 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
-  function create({ onSettings }) {
+  function create({ onSettings, call }) {
     const modal = $("coverage-modal");
-    document.body.appendChild(modal);
     let shown = false;
 
-    $("coverage-close").addEventListener("click", () => window.PrimeOverlay.close(modal));
-    $("coverage-settings").addEventListener("click", () => {
+    async function acknowledge() {
+      shown = true;
+      await call("acknowledge_coverage");
       window.PrimeOverlay.close(modal);
+    }
+
+    $("coverage-close").addEventListener("click", acknowledge);
+    $("coverage-settings").addEventListener("click", () => {
+      acknowledge();
       onSettings();
     });
 
-    function render(signedIn, blocked) {
+    function render(signedIn, blocked, acknowledged) {
       if (!signedIn) {
         shown = false;
+        modal.hidden = true;
+        return;
+      }
+      if (acknowledged) {
+        shown = true;
         modal.hidden = true;
         return;
       }

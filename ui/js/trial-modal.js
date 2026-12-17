@@ -4,7 +4,6 @@
 
   function create({ call, refresh }) {
     const modal = $("trial-modal");
-    document.body.appendChild(modal);
     const claim = $("trial-modal-claim");
     let dismissed = false;
 

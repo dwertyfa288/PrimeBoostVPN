@@ -1,9 +1,11 @@
 mod api;
 mod app;
+mod app_icons;
 mod auth;
 mod billing;
 mod billing_api;
 mod browser;
+mod browser_tabs;
 mod commands;
 mod core;
 mod core_assets;
@@ -15,6 +17,7 @@ mod privileges;
 mod processes;
 mod runner;
 mod session;
+mod site_domains;
 mod settings;
 mod singbox_config;
 mod split;
@@ -35,7 +38,7 @@ use settings::VpnSettings;
 const POWER_ON_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.7a8 8 0 1 0 11.4 0"/></svg>"#;
 const POWER_OFF_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 5.3v5.6c0 4.9 3.2 8.4 7.5 9.8 4.3-1.4 7.5-4.9 7.5-9.8V5.3z"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg>"#;
 
-const PAGE_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 2.5 4.5 5.3v5.6c0 4.9 3.2 8.4 7.5 9.8 4.3-1.4 7.5-4.9 7.5-9.8V5.3z"/><g fill="currentColor" stroke="none" transform="translate(9.2 7.6) skewX(-18)"><rect x="0" y="1.8" width="1.8" height="5.6" rx=".6"/><rect x="2.9" y="0" width="1.8" height="8" rx=".6"/><rect x="5.8" y="1.8" width="1.8" height="5.6" rx=".6"/></g></svg>"#;
+const PAGE_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42"><g fill="#ff8756" transform="translate(13 5) skewX(-20)"><rect y="7" width="7" height="22" rx="2"/><rect x="11" width="7" height="32" rx="2"/><rect x="22" y="7" width="7" height="22" rx="2"/></g></svg>"##;
 
 #[derive(Default)]
 struct PrimeVpn {
@@ -191,7 +194,18 @@ impl PrimeVpn {
             }
             "set_settings" => {
                 let settings: VpnSettings = parse(params)?;
-                self.spawn(move |app| vpn::update_settings(app, settings));
+                let reconnect = vpn::apply_settings(&self.app, settings)
+                    .map_err(ToolError::Unavailable)?;
+                if reconnect {
+                    self.spawn(vpn::reconnect);
+                }
+                ok()
+            }
+            "acknowledge_coverage" => {
+                let mut settings = self.app.state.lock().settings.clone();
+                settings.coverage_acknowledged = true;
+                settings::save(&settings).map_err(ToolError::Unavailable)?;
+                self.app.state.lock().settings.coverage_acknowledged = true;
                 ok()
             }
             "list_processes" => {
@@ -199,6 +213,44 @@ impl PrimeVpn {
                     .await
                     .map_err(|error| ToolError::Internal(error.to_string()))?;
                 serde_json::to_string(&list).map_err(|error| ToolError::Internal(error.to_string()))
+            }
+            "get_app_icons" => {
+                #[derive(serde::Deserialize)]
+                struct IconArgs {
+                    paths: Vec<String>,
+                }
+                let args: IconArgs = parse(params)?;
+                let icons = tokio::task::spawn_blocking(move || {
+                    args.paths
+                        .into_iter()
+                        .filter_map(|path| crate::app_icons::get_app_icon(path.clone()).map(|icon| (path, icon)))
+                        .collect::<std::collections::HashMap<_, _>>()
+                })
+                .await
+                .map_err(|error| ToolError::Internal(error.to_string()))?;
+                serde_json::to_string(&icons).map_err(|error| ToolError::Internal(error.to_string()))
+            }
+            "get_browser_tabs" => {
+                let tabs = tokio::task::spawn_blocking(|| {
+                    let mut tabs = browser_tabs::scan()?;
+                    for tab in &mut tabs {
+                        tab.icon = tab.browser_path.as_ref().and_then(|path| app_icons::get_app_icon(path.clone()));
+                    }
+                    Ok::<_, String>(tabs)
+                })
+                    .await
+                    .map_err(|error| ToolError::Internal(error.to_string()))?
+                    .map_err(ToolError::Unavailable)?;
+                serde_json::to_string(&tabs).map_err(|error| ToolError::Internal(error.to_string()))
+            }
+            "resolve_site_domains" => {
+                #[derive(serde::Deserialize)]
+                struct SiteArgs {
+                    domain: String,
+                }
+                let args: SiteArgs = parse(params)?;
+                let result = resolve_site_domains(&args.domain).await?;
+                serde_json::to_string(&result).map_err(|error| ToolError::Internal(error.to_string()))
             }
             "billing_load" => {
                 self.spawn(billing::load);
@@ -239,6 +291,23 @@ impl PrimeVpn {
             _ => Err(ToolError::NotFound(format!("no UI method `{method}`"))),
         }
     }
+}
+
+#[derive(serde::Serialize)]
+struct ResolvedSite {
+    primary_domain: String,
+    auxiliary_domains: Vec<String>,
+}
+
+async fn resolve_site_domains(domain: &str) -> Result<ResolvedSite, ToolError> {
+    let primary = browser_tabs::normalize_domain(domain)
+        .filter(|value| site_domains::valid_domain(value))
+        .ok_or_else(|| ToolError::BadArguments("Введите доменное имя сайта".into()))?;
+    let auxiliary_domains = site_domains::resolve(&primary).await;
+    Ok(ResolvedSite {
+        primary_domain: primary,
+        auxiliary_domains,
+    })
 }
 
 astra::main!({

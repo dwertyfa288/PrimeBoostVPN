@@ -3,7 +3,6 @@
 
   function create() {
     const modal = $("admin-modal");
-    document.body.appendChild(modal);
 
     const close = () => window.PrimeOverlay.close(modal);
     $("admin-modal-close").addEventListener("click", close);

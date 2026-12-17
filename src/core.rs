@@ -11,6 +11,7 @@ use crate::privileges;
 use crate::xray::{BridgeLaunch, XrayBridge};
 
 const PID_FILE: &str = "core.pid";
+const OWNER_FILE: &str = "core.pid.owner";
 const XRAY_PID_FILE: &str = "xray.pid";
 #[cfg(windows)]
 const CORE_IMAGE: &str = "prime-vpn-core.exe";
@@ -41,6 +42,10 @@ impl Core {
         kill_orphan(PID_FILE, CORE_IMAGE);
         kill_orphan(XRAY_PID_FILE, XRAY_IMAGE);
         self.log.lock().clear();
+        // The detached session guardian needs an owner marker even when the
+        // VPN core is launched elevated and the app process is killed abruptly.
+        std::fs::write(paths::data_dir().join(OWNER_FILE), std::process::id().to_string())
+            .map_err(|error| format!("Не удалось сохранить владельца VPN-сессии: {error}"))?;
 
         let binary = crate::core_assets::ensure()?;
         ensure_executable(&binary);
@@ -78,6 +83,7 @@ impl Core {
 
         let child = self.spawn_direct(binary, config_json)?;
         let _ = std::fs::write(paths::data_dir().join(PID_FILE), child.id().to_string());
+        let _ = std::fs::write(paths::data_dir().join(OWNER_FILE), std::process::id().to_string());
         *self.running.lock() = Some(Running::Direct(child));
         self.wait_startup(Duration::from_millis(800))
     }
@@ -151,6 +157,7 @@ impl Core {
             None => {}
         }
         let _ = std::fs::remove_file(paths::data_dir().join(PID_FILE));
+        let _ = std::fs::remove_file(paths::data_dir().join(OWNER_FILE));
         *self.bridge.lock() = None;
         let _ = std::fs::remove_file(paths::data_dir().join(XRAY_PID_FILE));
     }
@@ -209,6 +216,17 @@ fn kill_orphan(pid_file: &str, image: &str) {
         kill_pid(pid, image);
     }
     let _ = std::fs::remove_file(&path);
+}
+
+pub fn cleanup_orphan_owned(owner: u32) {
+    let owner_path = paths::data_dir().join(OWNER_FILE);
+    let current_owner = std::fs::read_to_string(&owner_path).unwrap_or_default();
+    if current_owner.trim() != owner.to_string() {
+        return;
+    }
+    kill_orphan(PID_FILE, CORE_IMAGE);
+    kill_orphan(XRAY_PID_FILE, XRAY_IMAGE);
+    let _ = std::fs::remove_file(owner_path);
 }
 
 #[cfg(windows)]
