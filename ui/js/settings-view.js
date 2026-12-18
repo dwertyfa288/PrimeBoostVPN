@@ -3,27 +3,15 @@
   const motion = window.PrimeMotion;
   const $ = (id) => document.getElementById(id);
   window.PrimeAppIcons = {};
-  const hierarchyKey = "prime_vpn_app_hierarchy_v1";
-  let appHierarchy = {};
-  try { appHierarchy = JSON.parse(localStorage.getItem(hierarchyKey) || "{}"); } catch {}
+  function readHierarchy(key) {
+    try { return JSON.parse(localStorage.getItem(key) || "{}"); } catch { return {}; }
+  }
+  let appHierarchy = readHierarchy("prime_vpn_app_hierarchy_v1");
   const expandedApps = new Set();
-  const siteHierarchyKey = "prime_vpn_site_hierarchy_v1";
-  let siteHierarchy = {};
-  try { siteHierarchy = JSON.parse(localStorage.getItem(siteHierarchyKey) || "{}"); } catch {}
+  let siteHierarchy = readHierarchy("prime_vpn_site_hierarchy_v1");
   const expandedSites = new Set();
   let renderedSitesKey = "";
   let renderedAppsKey = "";
-
-  function rememberAppHierarchy(groups) {
-    for (const group of groups || []) {
-      if (!group.parent || !group.children?.length) continue;
-      const key = group.parent.toLowerCase();
-      const existing = new Set(appHierarchy[key] || []);
-      for (const child of group.children) existing.add(child);
-      appHierarchy[key] = [...existing];
-    }
-    try { localStorage.setItem(hierarchyKey, JSON.stringify(appHierarchy)); } catch {}
-  }
 
   function basename(target) {
     const parts = target.trim().split(/[\\/]/);
@@ -35,6 +23,7 @@
     const modeBox = $("split-mode");
     let settings = null;
     let pending = false;
+    let hierarchyRestoreStarted = false;
     let savesInFlight = 0;
     let saveQueue = Promise.resolve();
 
@@ -95,13 +84,39 @@
       });
     }
 
+    async function restoreAppHierarchy() {
+      if (hierarchyRestoreStarted || !settings) return;
+      hierarchyRestoreStarted = true;
+      const selectedApps = new Set(settings.split.apps.map((app) => app.toLowerCase()));
+      const appGroups = { ...appHierarchy, ...settings.split.app_groups };
+      const siteGroups = { ...siteHierarchy, ...settings.split.site_groups };
+      if (selectedApps.size) {
+        const processes = await call("list_processes") || [];
+        for (const entry of processes) {
+          const parent = String(entry.path || "");
+          const parentKey = parent.toLowerCase();
+          if (!selectedApps.has(parentKey)) continue;
+          const children = (entry.children || []).map((child) => child.path).filter((path) => selectedApps.has(path.toLowerCase()));
+          if (children.length) appGroups[parentKey] = [...new Set([...(appGroups[parentKey] || []), ...children])];
+        }
+      }
+      if (JSON.stringify(appGroups) !== JSON.stringify(settings.split.app_groups) || JSON.stringify(siteGroups) !== JSON.stringify(settings.split.site_groups)) {
+        const next = clone(settings);
+        next.split.app_groups = appGroups;
+        next.split.site_groups = siteGroups;
+        await save(next);
+      }
+    }
+
     async function addSite(value) {
       await addItems("sites", [value]);
       const result = await call("resolve_site_domains", { domain: value });
       if (settings?.split.sites.includes(value) && result?.auxiliary_domains?.length) {
-        siteHierarchy[value] = result.auxiliary_domains;
-        try { localStorage.setItem(siteHierarchyKey, JSON.stringify(siteHierarchy)); } catch {}
-        await addItems("sites", result.auxiliary_domains);
+        await update((next) => {
+          next.split.site_groups = { ...next.split.site_groups, [value]: result.auxiliary_domains };
+          const existing = new Set(next.split.sites.map((site) => site.toLowerCase()));
+          next.split.sites.push(...result.auxiliary_domains.filter((domain) => !existing.has(domain.toLowerCase())));
+        });
       }
     }
 
@@ -131,9 +146,16 @@
     });
 
     const picker = window.PrimeProcessPicker.create({ call, log, onAdd: (paths, groups) => {
-      rememberAppHierarchy(groups);
-      for (const group of groups) expandedApps.add(group.parent.toLowerCase());
-      return addItems("apps", paths);
+      return update((next) => {
+        next.split.app_groups = { ...next.split.app_groups };
+        for (const group of groups || []) {
+          if (!group.parent || !group.children?.length) continue;
+          const key = group.parent.toLowerCase();
+          next.split.app_groups[key] = [...new Set([...(next.split.app_groups[key] || []), ...group.children])];
+        }
+        const existing = new Set(next.split.apps.map((app) => app.toLowerCase()));
+        next.split.apps.push(...paths.filter((path) => !existing.has(path.toLowerCase())));
+      });
     } });
     $("pick-apps").addEventListener("click", () => picker.open());
     window.PrimeBrowserPicker.create({ call, log, onAdd: async (domains) => {
@@ -148,8 +170,10 @@
         renderAppChips(list, items);
         return;
       }
+      siteHierarchy = settings?.split.site_groups || {};
       const signature = JSON.stringify([items, siteHierarchy]);
       if (signature === renderedSitesKey && list.childElementCount) return;
+      expandedSites.clear();
       renderedSitesKey = signature;
       list.replaceChildren();
       if (items.length === 0) {
@@ -158,6 +182,11 @@
         empty.textContent = t(emptyKey);
         list.append(empty);
         return;
+      }
+      for (const [parent, children] of Object.entries(siteHierarchy)) {
+        if (!items.some((item) => item.toLowerCase() === parent.toLowerCase())) continue;
+        const presentChildren = children.filter((child) => items.some((item) => item.toLowerCase() === child.toLowerCase()));
+        if (presentChildren.length) siteHierarchy[parent] = presentChildren;
       }
       function siteRow(value, related = []) {
         const chip = document.createElement(related.length ? "div" : "li");
@@ -229,6 +258,7 @@
     }
 
     function renderAppChips(list, items) {
+      appHierarchy = settings?.split.app_groups || {};
       const itemByKey = new Map(items.map((item) => [item.toLowerCase(), item]));
       const childToParent = new Map();
       for (const [parentKey, children] of Object.entries(appHierarchy)) {
@@ -248,8 +278,11 @@
         claimed.add(key);
         for (const child of children) claimed.add(child.toLowerCase());
       }
+      appHierarchy = settings?.split.app_groups || {};
+      appHierarchy = settings?.split.app_groups || {};
       const signature = JSON.stringify([items, appHierarchy]);
       if (signature === renderedAppsKey && list.childElementCount) return;
+      expandedApps.clear();
       renderedAppsKey = signature;
       list.replaceChildren();
       if (!items.length) {
@@ -426,6 +459,7 @@
       if (!pending) settings = clone(state.settings);
       picker.setPlatform(state.platform);
       paint();
+      restoreAppHierarchy();
     }
 
     return { render };

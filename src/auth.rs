@@ -99,9 +99,11 @@ async fn complete(app: &SharedApp, flow: u64, result: AuthResult) {
 pub async fn login_google(app: SharedApp) {
     let flow = begin_flow(&app, AuthStatus::WaitingGoogle);
     let hash = format!("desktop_{}", fastrand::u64(..));
-    let link = format!("{}/auth/google?app_hash={hash}", crate::endpoints::site_url());
+    let link = crate::endpoints::google_auth_url(&hash);
     app.state.lock().auth_link = link.clone();
-    let _ = browser::open(&link);
+    if let Err(error) = browser::open(&link) {
+        return fail_flow(&app, flow, error);
+    }
 
     for _ in 0..GOOGLE_POLLS {
         tokio::time::sleep(POLL_INTERVAL).await;

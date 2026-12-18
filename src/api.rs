@@ -54,16 +54,50 @@ pub(crate) fn client() -> reqwest::Client {
 }
 
 pub(crate) async fn send(request: reqwest::RequestBuilder) -> Result<(u16, String), ApiError> {
-    let response = request
+    send_request(request, true).await
+}
+
+pub(crate) async fn send_direct(request: reqwest::RequestBuilder) -> Result<(u16, String), ApiError> {
+    send_request(request, false).await
+}
+
+async fn send_request(request: reqwest::RequestBuilder, failover: bool) -> Result<(u16, String), ApiError> {
+    let request = request
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
-        .send()
-        .await
+        .build()
         .map_err(|error| ApiError::Network(error.without_url().to_string()))?;
+    let request_url = request.url().clone();
+    let primary_url = if failover && request_url.host_str() == Some("roxyvpn.ru") {
+        crate::endpoints::alternate_api_url(&request_url).unwrap_or(request_url)
+    } else {
+        request_url
+    };
+    let backup_url = failover.then(|| crate::endpoints::alternate_api_url(&primary_url)).flatten();
+    let client = client();
+    let mut primary_request = request.try_clone().expect("API request can be cloned");
+    *primary_request.url_mut() = primary_url;
+    let response = match client.execute(primary_request).await {
+        Ok(response) => response,
+        Err(error) => {
+            let Some(backup_url) = backup_url else {
+                return Err(ApiError::Network(error.without_url().to_string()));
+            };
+            let mut backup_request = request;
+            *backup_request.url_mut() = backup_url;
+            match client.execute(backup_request).await {
+                Ok(response) => response,
+                Err(backup_error) => return Err(ApiError::Network(backup_error.without_url().to_string())),
+            }
+        }
+    };
+    if failover {
+        crate::endpoints::set_active_domain(response.url());
+    }
     let status = response.status().as_u16();
     let body = response
         .text()
         .await
-        .map_err(|error| ApiError::Network(error.to_string()))?;
+        .map_err(|error| ApiError::Network(error.without_url().to_string()))?;
     Ok((status, body))
 }
 
@@ -82,7 +116,7 @@ fn parse_auth(body: &str) -> Option<AuthResult> {
 }
 
 pub async fn desktop_auth_status(hash: &str) -> Result<PollStatus, ApiError> {
-    let (status, body) = send(client().get(format!("{}/auth/desktop-auth/{hash}", crate::endpoints::site_api()))).await?;
+    let (status, body) = send_direct(client().get(crate::endpoints::google_auth_status_url(hash))).await?;
     let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     match value.get("status").and_then(Value::as_str) {
         Some("success") => parse_auth(&body)

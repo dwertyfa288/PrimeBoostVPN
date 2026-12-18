@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::{collections::BTreeMap, io::Write};
 
 use crate::paths;
 
@@ -29,6 +29,8 @@ pub struct SplitSettings {
     pub mode: SplitMode,
     pub apps: Vec<String>,
     pub sites: Vec<String>,
+    pub app_groups: BTreeMap<String, Vec<String>>,
+    pub site_groups: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

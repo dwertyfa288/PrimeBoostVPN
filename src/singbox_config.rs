@@ -418,6 +418,7 @@ mod tests {
             mode,
             apps: apps.iter().map(|s| s.to_string()).collect(),
             sites: sites.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         };
         vec![
             ("smart", VpnSettings::default()),
